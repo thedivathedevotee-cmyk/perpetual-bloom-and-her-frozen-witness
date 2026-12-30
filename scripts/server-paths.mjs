@@ -1,21 +1,27 @@
-/* Build inputs are never part of the local reader's served surface. */
+/* The local reader serves an explicit allowlist. Anything not named here,
+   including build inputs, QA output, tooling and repository metadata, is
+   unavailable without needing its own deny rule. */
 
-const PROTECTED_FILES = new Set(['data/book.json']);
-const PROTECTED_DIRECTORIES = ['content/', 'src/'];
+const SERVED_FILES = new Set([
+  'index.html',
+  'data/book.enc.json',
+  'data/story.config.json'
+]);
+const SERVED_DIRECTORIES = ['assets/', 'public/'];
 
-export function isProtectedRelativePath(relativePath) {
-  /* Windows resolves paths case-insensitively. Applying the same comparison
-     everywhere avoids a platform-dependent plaintext exposure. */
-  const relative = String(relativePath).replaceAll('\\', '/').toLowerCase();
-  return PROTECTED_FILES.has(relative)
-    || PROTECTED_DIRECTORIES.some((directory) => relative === directory.slice(0, -1) || relative.startsWith(directory));
-}
+/* Takes an already percent-decoded URL path, before any filesystem
+   resolution. Matching is case-sensitive, so on case-insensitive filesystems
+   a differently cased spelling is refused instead of aliased. */
+export function isServedPath(decodedPath) {
+  const relative = String(decodedPath).replaceAll('\\', '/').replace(/^\/+/, '') || 'index.html';
+  const segments = relative.split('/');
 
-export function isBlockedRelativePath(relativePath) {
-  const relative = String(relativePath).replaceAll('\\', '/');
-  /* Win32 folds trailing spaces and dots in every path component. Reject
-     those aliases before serving so a protected directory cannot be reached
-     through a spelling that differs from its denylist entry. */
-  const hasWindowsAlias = relative.split('/').some((part) => part && /[. ]+$/.test(part));
-  return hasWindowsAlias || isProtectedRelativePath(relative);
+  /* Dot segments and dotfiles (`..`, `.git`, `.env`). */
+  if (segments.some((segment) => segment.startsWith('.'))) return false;
+  /* Win32 folds trailing dots and spaces, and `:` opens an alternate data
+     stream; both give a file a second spelling. */
+  if (segments.some((segment) => /[. ]$|:/.test(segment))) return false;
+
+  return SERVED_FILES.has(relative)
+    || SERVED_DIRECTORIES.some((directory) => relative.startsWith(directory));
 }

@@ -10,7 +10,7 @@ You need Node.js 18 or newer. There are no dependencies to install.
 npm start
 ```
 
-Then open <http://localhost:4173>. `npm run start:open` opens the browser only after the server is listening. On Windows you can also double-click `start.bat`. Node.js 18+ is required; it uses the included server so plaintext build inputs remain unavailable.
+Then open <http://localhost:4173>. `npm run start:open` opens the browser only after the server is listening. On Windows you can also double-click `start.bat`. Node.js 18+ is required; it uses the included server, which serves only `index.html`, `assets/`, `public/` and the two `data/` files the reader loads. Plaintext build inputs, repository metadata such as `.git/`, and every other file answer 404.
 
 Set `PORT` to use a different port:
 
@@ -48,7 +48,7 @@ Volume, mute and loop are remembered in `localStorage` under `pb.audio.v1`. Play
 
 Every chapter's final screen is an end-of-chapter gallery. It shows the chapter's two original plates (a **Bloom plate 01** and a **Relic plate 02**) and a dropzone for your own fan art. Everything stays on your device.
 
-- **Add art.** Use **Add images** or drag files onto the dropzone. Accepted formats are JPEG, PNG, WebP and AVIF (when the browser can decode it). Up to 15 MB per file, 10 files per batch and 60 images per chapter.
+- **Add art.** Use **Add images** or drag files onto the dropzone. Accepted formats are JPEG, PNG, WebP and AVIF (when the browser can decode it). Up to 15 MB per file, 10 files per batch and 60 images per chapter. An upload keeps running if you turn the page; coming back to the chapter shows the result, and a failure is reported wherever you are in the book.
 - **Optimised locally.** Each image is decoded, its EXIF orientation is respected, its longest edge is scaled down to at most 1800px (never upscaled) and it is re-encoded to WebP at quality 0.86 — or JPEG on white when WebP is unavailable. Transparency is kept when it can be. The raw file is never stored.
 - **Titles and artists.** A title is derived from the filename; the artist starts blank. Use **Edit** on any card to change the title (required, up to 80 characters) and the optional artist (up to 60 characters).
 - **Lightbox.** Click any plate or addition to open a full-screen viewer over one sequence of plates and uploads. Arrow keys or the Prev/Next buttons move through it, `Esc` closes it, and a backdrop click closes it too. Focus returns to the card you opened.
@@ -104,7 +104,7 @@ Everything is served from this repository. Fonts are bundled WOFF2 files with th
 npm test
 ```
 
-This runs focused navigation/persistence unit tests, the content validator and the site validator. The content validator checks chapter counts, word counts, metadata, soundtrack palettes and SVG integrity. The site validator checks the reader shell, audio shell, gallery shell, local references, module imports, font files, artwork paths and the no-external-runtime-request rule.
+This runs focused navigation/persistence, gallery upload and local-server unit tests, the content validator and the site validator. The content validator checks chapter counts, word counts, metadata, soundtrack palettes and SVG integrity. The site validator checks the reader shell, audio shell, gallery shell, local references, module imports, font files, artwork paths and the no-external-runtime-request rule.
 
 For the headless audio smoke test:
 

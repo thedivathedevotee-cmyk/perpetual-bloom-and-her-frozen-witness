@@ -663,3 +663,53 @@ html[data-theme="dark"] .pb-editor__error {
     transform: none;
   }
 }
+
+/* ---------- Upload failure notice ---------- */
+
+/* Shown when an upload fails after its gallery has left the screen. Sits
+   below the reader toolbar, above the reader and its popovers. */
+.pb-gallery-notice {
+  position: fixed;
+  top: calc(env(safe-area-inset-top) + 74px);
+  left: 50%;
+  z-index: 800;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  width: max-content;
+  max-width: min(92vw, 540px);
+  padding: 0.8rem 0.9rem 0.8rem 1.1rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--reader-paper);
+  color: var(--ink);
+  box-shadow: var(--shadow-md);
+  transform: translateX(-50%);
+}
+
+.pb-gallery-notice p {
+  min-width: 0;
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.pb-gallery-notice__close {
+  flex: none;
+  min-width: 28px;
+  min-height: 28px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pb-gallery-notice__close:hover {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
