@@ -106,6 +106,9 @@ export function describeStoreError(error) {
   if (code === 'blocked') {
     return 'Local storage is blocked, probably by another open tab. Close the other tab and add your art again.';
   }
+  if (code === 'full') {
+    return `This gallery already holds its limit of ${GALLERY_LIMITS.maxPerChapter} images.`;
+  }
   if (code === 'quota') {
     return 'There is not enough space in this browser to save that image. Delete some art and try again.';
   }
@@ -205,6 +208,9 @@ export class GalleryStore {
     });
   }
 
+  /* The limit is checked in the same transaction as the write, so a stale
+     view of the chapter (still loading, remounted, or another tab) cannot
+     push it past the maximum. */
   async add(record) {
     const db = await this.open();
     return new Promise((resolve, reject) => {
@@ -216,10 +222,18 @@ export class GalleryStore {
         return;
       }
       const store = transaction.objectStore(STORE);
-      const request = store.add(record);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(normalizeStoreError(request.error, 'write'));
-      transaction.onabort = () => reject(normalizeStoreError(transaction.error || request.error, 'write'));
+      const countRequest = store.index(CHAPTER_INDEX).count(record.chapter);
+      countRequest.onsuccess = () => {
+        if (countRequest.result >= GALLERY_LIMITS.maxPerChapter) {
+          reject(new GalleryStoreError('full', 'The chapter gallery is full.'));
+          return;
+        }
+        const request = store.add(record);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(normalizeStoreError(request.error, 'write'));
+      };
+      countRequest.onerror = () => reject(normalizeStoreError(countRequest.error, 'write'));
+      transaction.onabort = () => reject(normalizeStoreError(transaction.error, 'write'));
     });
   }
 
@@ -382,9 +396,10 @@ export async function prepareImage(file) {
 /* ------------------------------------------------------------------ */
 
 export class Gallery {
-  constructor(story, { store = new GalleryStore() } = {}) {
+  constructor(story, { store = new GalleryStore(), prepareImageFn = prepareImage } = {}) {
     this.story = story;
     this.store = store;
+    this.prepareImage = prepareImageFn;
 
     this.host = null;
     this.chapter = null;
@@ -393,6 +408,12 @@ export class Gallery {
     this.artworks = [];
     this.busy = false;
     this.lastError = null;
+
+    /* Uploads outlive a mount: chapters still being written to, and the
+       failures the reader has not been back to see. */
+    this.activeUploads = new Set();
+    this.uploadFailures = new Map();
+    this.notice = null;
 
     this.gridUrls = new Map();
     this.lightboxUrls = new Map();
@@ -426,12 +447,18 @@ export class Gallery {
     this.ensureDialogs();
     this.renderShell();
     this.bindHost();
+    if (this.activeUploads.has(chapter.number)) {
+      this.busy = true;
+      this.setBusy(true);
+      this.setStatus('Still adding your images…');
+    }
 
     try {
       const records = await this.store.listByChapter(chapter.number);
       if (serial !== this.mountSerial || !this.mounted) return;
       this.artworks = sortRecords(records);
       this.renderUserSection();
+      this.showMissedFailure();
     } catch (error) {
       if (serial !== this.mountSerial || !this.mounted) return;
       this.renderStorageError(error);
@@ -792,8 +819,16 @@ export class Gallery {
 
   /* ---------- upload pipeline ---------- */
 
+  isShowing(chapterNumber) {
+    return this.mounted && this.chapter?.number === chapterNumber;
+  }
+
+  ownsMount(serial, chapterNumber) {
+    return this.isShowing(chapterNumber) && this.mountSerial === serial;
+  }
+
   async handleFiles(files) {
-    if (this.busy || !files.length) return;
+    if (this.busy || !files.length || this.activeUploads.has(this.chapter.number)) return;
 
     if (files.length > GALLERY_LIMITS.maxBatch) {
       this.setStatus(`Please add up to ${GALLERY_LIMITS.maxBatch} images at a time.`, { error: true });
@@ -813,6 +848,13 @@ export class Gallery {
       return;
     }
 
+    /* Uploads can outlive a route change. Keep their records with the
+       chapter that accepted them, and never let an old async upload mutate
+       another chapter's UI or busy state. Returning to the same chapter
+       picks the upload back up. */
+    const ownerSerial = this.mountSerial;
+    const ownerChapter = this.chapter.number;
+    this.activeUploads.add(ownerChapter);
     this.busy = true;
     this.setBusy(true);
 
@@ -823,11 +865,13 @@ export class Gallery {
     try {
       for (let index = 0; index < files.length; index += 1) {
         const file = files[index];
-        this.setStatus(`Adding ${index + 1} of ${files.length}…`);
+        if (this.isShowing(ownerChapter)) {
+          this.setStatus(`Adding ${index + 1} of ${files.length}…`);
+        }
         try {
-          const prepared = await prepareImage(file);
+          const prepared = await this.prepareImage(file);
           const record = {
-            chapter: this.chapter.number,
+            chapter: ownerChapter,
             title: titleFromFilename(file.name),
             artist: '',
             mime: prepared.mime,
@@ -839,33 +883,97 @@ export class Gallery {
           };
           const id = await this.store.add(record);
           const stored = { ...record, id };
-          this.artworks.push(stored);
+          if (this.ownsMount(ownerSerial, ownerChapter)) this.artworks.push(stored);
           added.push(stored);
         } catch (error) {
           failures.push({ name: file.name, error });
         }
       }
 
-      this.artworks = sortRecords(this.artworks);
-      this.renderUserSection();
-      this.lastError = null;
-
-      if (added.length) {
-        const first = document.querySelector(`[data-artwork-id="${added[0].id}"] [data-open]`);
-        first?.focus?.({ preventScroll: true });
+      if (this.isShowing(ownerChapter) && !this.ownsMount(ownerSerial, ownerChapter)) {
+        await this.reloadArtworks(ownerChapter);
       }
 
-      if (added.length && !failures.length) {
-        this.setStatus(`Added ${added.length} ${added.length === 1 ? 'image' : 'images'}.`);
-      } else if (added.length && failures.length) {
-        this.setStatus(`Added ${added.length}. ${this.failureSummary(failures)}`, { error: true });
-      } else if (failures.length) {
-        this.setStatus(this.failureSummary(failures), { error: true });
+      const outcome = this.uploadOutcome(added, failures);
+      if (!this.isShowing(ownerChapter)) {
+        if (failures.length) this.reportMissedFailure(ownerChapter, outcome);
+        return;
       }
+
+      if (this.ownsMount(ownerSerial, ownerChapter)) {
+        this.artworks = sortRecords(this.artworks);
+        this.renderUserSection();
+        this.lastError = null;
+        if (added.length) {
+          const first = document.querySelector(`[data-artwork-id="${added[0].id}"] [data-open]`);
+          first?.focus?.({ preventScroll: true });
+        }
+      }
+
+      if (!this.lastError) this.setStatus(outcome, { error: failures.length > 0 });
+      else if (failures.length) this.reportMissedFailure(ownerChapter, outcome);
     } finally {
-      this.busy = false;
-      this.setBusy(false);
+      this.activeUploads.delete(ownerChapter);
+      if (this.isShowing(ownerChapter)) {
+        this.busy = false;
+        this.setBusy(false);
+      }
     }
+  }
+
+  /* Re-read a chapter that was reopened while its upload was running. */
+  async reloadArtworks(chapterNumber) {
+    const serial = this.mountSerial;
+    try {
+      const records = await this.store.listByChapter(chapterNumber);
+      if (!this.ownsMount(serial, chapterNumber)) return;
+      this.artworks = sortRecords(records);
+      this.lastError = null;
+      this.refs?.dropzone?.classList.remove('is-disabled');
+      this.renderUserSection();
+    } catch (error) {
+      if (this.ownsMount(serial, chapterNumber)) this.renderStorageError(error);
+    }
+  }
+
+  uploadOutcome(added, failures) {
+    if (!failures.length) return `Added ${added.length} ${added.length === 1 ? 'image' : 'images'}.`;
+    const summary = this.failureSummary(failures);
+    return added.length ? `Added ${added.length}. ${summary}` : summary;
+  }
+
+  /* The chapter is not on screen, so say so now and again on return. */
+  reportMissedFailure(chapterNumber, message) {
+    this.uploadFailures.set(chapterNumber, message);
+    this.showNotice(chapterNumber, message);
+  }
+
+  showMissedFailure() {
+    const message = this.uploadFailures.get(this.chapter.number);
+    if (!message) return;
+    this.uploadFailures.delete(this.chapter.number);
+    if (this.notice?.chapter === this.chapter.number) this.dismissNotice();
+    this.setStatus(message, { error: true });
+  }
+
+  showNotice(chapterNumber, message) {
+    this.dismissNotice();
+    const node = el('div', { class: 'pb-gallery-notice', role: 'alert', 'data-gallery-notice': '' }, [
+      el('p', { text: `Chapter ${chapterNumber} gallery: ${message}` }),
+      el('button', {
+        class: 'pb-gallery-notice__close',
+        type: 'button',
+        'aria-label': 'Dismiss this message'
+      }, ['×'])
+    ]);
+    node.querySelector('button').addEventListener('click', () => this.dismissNotice());
+    (document.getElementById('gallery-layer') || document.body).append(node);
+    this.notice = { chapter: chapterNumber, node };
+  }
+
+  dismissNotice() {
+    this.notice?.node.remove();
+    this.notice = null;
   }
 
   failureSummary(failures) {
@@ -880,7 +988,7 @@ export class Gallery {
     if (error instanceof GalleryStoreError) {
       if (error.code === 'too-large') return 'it is larger than 15 MB.';
       if (error.code === 'unsupported-type') return 'it is not a supported image type.';
-      if (['quota', 'blocked', 'unsupported', 'error'].includes(error.code)) {
+      if (['full', 'quota', 'blocked', 'unsupported', 'error'].includes(error.code)) {
         return describeStoreError(error);
       }
     }
@@ -888,7 +996,7 @@ export class Gallery {
   }
 
   setBusy(busy) {
-    if (this.refs?.addButton) this.refs.addButton.disabled = busy;
+    if (this.refs?.addButton) this.refs.addButton.disabled = busy || Boolean(this.lastError);
     if (this.refs?.dropzone) this.refs.dropzone.classList.toggle('is-busy', busy);
     if (this.refs?.root) this.refs.root.setAttribute('aria-busy', String(Boolean(busy)));
   }

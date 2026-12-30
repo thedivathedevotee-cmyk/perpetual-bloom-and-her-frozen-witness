@@ -7,6 +7,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isServedPath } from './scripts/server-paths.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)));
 const HOST = process.env.HOST || '127.0.0.1';
@@ -88,16 +89,16 @@ function sendText(response, status, message) {
   response.end(body);
 }
 
-function resolveFile(pathname) {
-  let decoded;
+function decodePathname(pathname) {
   try {
-    decoded = decodeURIComponent(pathname);
+    const decoded = decodeURIComponent(pathname);
+    return decoded.includes('\0') ? null : decoded;
   } catch {
     return null;
   }
+}
 
-  if (decoded.includes('\0')) return null;
-
+function resolveFile(decoded) {
   let filePath = path.resolve(ROOT, `.${decoded}`);
   const rootPrefix = ROOT.endsWith(path.sep) ? ROOT : `${ROOT}${path.sep}`;
   if (filePath !== ROOT && !filePath.startsWith(rootPrefix)) return null;
@@ -128,17 +129,23 @@ const server = http.createServer((request, response) => {
     return;
   }
 
-  const filePath = resolveFile(pathname);
-  if (!filePath) {
+  const decoded = decodePathname(pathname);
+  if (decoded === null) {
     sendText(response, 403, 'That path is outside the book.');
     return;
   }
 
-  /* The plaintext book source is never served: content/book.json lives
-     outside the served tree and data/book.json must not exist. Answer 404
-     so a blocked path is indistinguishable from a missing one. */
-  if (pathname === '/data/book.json' || pathname.startsWith('/content/')) {
+  /* Only the reader's own files are served; the plaintext book source and
+     repository metadata never are. Answer 404 so a blocked path is
+     indistinguishable from a missing one. */
+  if (!isServedPath(decoded)) {
     sendText(response, 404, 'This page has slipped loose. Check the address and try again.');
+    return;
+  }
+
+  const filePath = resolveFile(decoded);
+  if (!filePath) {
+    sendText(response, 403, 'That path is outside the book.');
     return;
   }
 
